@@ -1,0 +1,63 @@
+name: CodeQL Probe
+on:
+  push:
+    branches: [codeql-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [default, security-and-quality]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: github/codeql-action/init@107d1bed955603d0450c957e04541fd3660ec063 # v3
+        with:
+          languages: python
+          queries: ${{ matrix.suite }}
+          config: |
+            paths:
+              - sglang_omni
+      - uses: github/codeql-action/analyze@107d1bed955603d0450c957e04541fd3660ec063 # v3
+        with:
+          category: "/language:python-${{ matrix.suite }}"
+          output: sarif-results
+          upload: false
+      - name: Summarize SARIF
+        run: |
+          python3 - <<'PY'
+          import glob, json
+          from collections import Counter
+          files = glob.glob("sarif-results/*.sarif")
+          print("SARIF files:", files)
+          for path in files:
+              data = json.load(open(path))
+              for run in data.get("runs", []):
+                  results = run.get("results", [])
+                  counts = Counter(r.get("ruleId") for r in results)
+                  print(f"\n=== TOTAL ALERTS: {len(results)} ===")
+                  for rid, cnt in counts.most_common():
+                      print(f"  {cnt:4d}  {rid}")
+                  print("\n=== REGEX / REDOS ALERTS ===")
+                  for r in results:
+                      rid = r.get("ruleId", "")
+                      if any(k in rid.lower() for k in ("redos", "regex", "regexp", "backtrack", "polynomial")):
+                          loc = r["locations"][0]["physicalLocation"]
+                          uri = loc["artifactLocation"]["uri"]
+                          ln = loc.get("region", {}).get("startLine", 0)
+                          msg = r.get("message", {}).get("text", "").replace("\n", " ")[:140]
+                          print(f"  [{rid}] {uri}:{ln} | {msg}")
+                  print("\n=== OTHER HIGH-SIGNAL SECURITY ALERTS (first 40) ===")
+                  other = [r for r in results if not any(k in r.get("ruleId","").lower() for k in ("redos", "regex", "regexp", "backtrack", "polynomial"))]
+                  for r in other[:40]:
+                      rid = r.get("ruleId", "")
+                      loc = r["locations"][0]["physicalLocation"]
+                      uri = loc["artifactLocation"]["uri"]
+                      ln = loc.get("region", {}).get("startLine", 0)
+                      msg = r.get("message", {}).get("text", "").replace("\n", " ")[:120]
+                      print(f"  [{rid}] {uri}:{ln} | {msg}")
+          PY
