@@ -1,0 +1,84 @@
+name: Bench CPU Weights (refreshed-weights-807)
+'on':
+  push:
+    branches:
+    - bench-run-*
+permissions:
+  contents: read
+jobs:
+  unit-test-cpu:
+    name: unit-test-cpu-${{ matrix.partition }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        partition:
+        - 0
+        - 1
+        - 2
+        - 3
+        - 4
+        - 5
+        - 6
+        - 7
+    env:
+      CUDA_VISIBLE_DEVICES: ''
+      UV_TORCH_BACKEND: cpu
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      SGLANG_OMNI_TORCH_COMPILE_DEFAULT: '0'
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        ref: bench-refreshed-807
+        persist-credentials: false
+    - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      with:
+        enable-cache: false
+    - name: Install CPU test dependencies
+      timeout-minutes: 10
+      run: "echo \"Runner spec: nproc=$(nproc) mem=$(free -h | awk '/Mem:/{print $2}') UV_TORCH_BACKEND=${UV_TORCH_BACKEND}\"\
+        \n# note (0xtoward): regional Ubuntu mirrors can serve indexes fast while throttling package archives to 40-130 KB/s\
+        \ without tripping apt idle timeouts (actions/runner-images#14823, #15142), so prefer us.archive and bound download-only\
+        \ fetches per mirror before installing offline.\napt_sources_dir=$(mktemp -d)\ntrap 'rm -rf \"$apt_sources_dir\"'\
+        \ EXIT\napt_options=(\n  -o Acquire::ForceIPv4=true\n  -o Acquire::Retries=1\n  -o Acquire::http::Timeout=15\n  -o\
+        \ Acquire::https::Timeout=15\n  -o APT::Update::Error-Mode=any\n  -o DPkg::Lock::Timeout=30\n)\nif [ -f /etc/apt/sources.list.d/ubuntu.sources\
+        \ ]; then\n  sed 's|^URIs:.*|URIs: mirror+file:/etc/apt/apt-mirrors.txt|' /etc/apt/sources.list.d/ubuntu.sources >\
+        \ \"$apt_sources_dir/ubuntu.sources\"\n  apt_options+=(-o Dir::Etc::sourcelist=/dev/null -o \"Dir::Etc::sourceparts=$apt_sources_dir\"\
+        )\nelse\n  :\nfi\ndownloaded=0\nfor mirror_spec in \\\n  \"55 http://us.archive.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/\"\
+        \ \\\n  \"70 http://archive.ubuntu.com/ubuntu/\" \\\n  \"70 https://mirrors.edge.kernel.org/ubuntu/ http://archive.ubuntu.com/ubuntu/\"\
+        ; do\n  read -r -a mirror_fields <<< \"$mirror_spec\"\n  timeout_seconds=\"${mirror_fields[0]}\"\n  mirror_urls=(\"\
+        ${mirror_fields[@]:1}\")\n  printf '%s\\n' \"${mirror_urls[@]}\" \\\n    | awk '{printf \"%s\\tpriority:%d\\n\", $0,\
+        \ NR}' \\\n    | sudo tee /etc/apt/apt-mirrors.txt >/dev/null\n  echo \"Fetching Ubuntu apt packages with ${timeout_seconds}s\
+        \ timeout: ${mirror_urls[*]}\"\n  if sudo timeout -k 10 \"$timeout_seconds\" apt-get -q \"${apt_options[@]}\" update\
+        \ \\\n    && sudo timeout -k 10 \"$timeout_seconds\" apt-get -y -q -d --no-install-recommends \"${apt_options[@]}\"\
+        \ install ffmpeg sox; then\n    downloaded=1\n    break\n  else\n    echo \"Ubuntu apt fetch failed or timed out after\
+        \ ${timeout_seconds}s on: ${mirror_urls[*]}\"\n  fi\ndone\n[ \"$downloaded\" -eq 1 ]\nsudo DEBIAN_FRONTEND=noninteractive\
+        \ NEEDRESTART_SUSPEND=1 apt-get \\\n  -y -q --no-install-recommends --no-download \"${apt_options[@]}\" \\\n  install\
+        \ ffmpeg sox\nuv venv --python 3.12\npython3 -c 'import tomllib; print(\"\\n\".join(tomllib.load(open(\"pyproject.toml\"\
+        , \"rb\"))[\"tool\"][\"uv\"][\"override-dependencies\"]))' > \"$RUNNER_TEMP/omni-overrides.txt\"\nuv pip install --overrides\
+        \ \"$RUNNER_TEMP/omni-overrides.txt\" --find-links https://abetlen.github.io/llama-cpp-python/whl/cpu/llama-cpp-python/\
+        \ \\\n  -e '.[audar-tts,fishaudio,fun-cosyvoice3,minicpm-o,haru,gpt-sovits,gpt-sovits-convert]'\nuv pip install --no-deps\
+        \ qwen-tts==0.1.1\nbash .github/scripts/install_ci_cosyvoice.sh .venv\n"
+    - name: Run CPU partition
+      timeout-minutes: 30
+      env:
+        OMNI_CI_PYTHON: ${{ github.workspace }}/.venv/bin/python
+        OMNI_CI_STAGE_LABEL: unit-test-cpu-${{ matrix.partition }}
+        PARTITION: ${{ matrix.partition }}
+        PARTITIONS: ${{ strategy.job-total }}
+      run: "source .venv/bin/activate\nexport PYTHONPATH=\"$PWD\"\nbash .github/scripts/run_flaky_pytest.sh \\\n  pytest tests/\
+        \ -v -m \"not benchmark and not accelerator\" -x \\\n  -p scripts.ci.utils.pytest_partition --auto-partition-id \"\
+        $PARTITION\" \\\n  --auto-partition-size \"$PARTITIONS\" --partition-model-file .github/unit_test_durations.json \\\
+        \n  --junitxml=\"$RUNNER_TEMP/unit-test.xml\"\n"
+    - name: Upload partition results
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: cpu-partition-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
+        path: '${{ runner.temp }}/unit-test.xml
+
+          ${{ runner.temp }}/omni-ci-retry/
+
+          '
